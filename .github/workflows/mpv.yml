@@ -12,20 +12,10 @@ on:
       build_target:
         description: "Build target"
         required: false
-        default: "all-64bit"
+        default: "64bit-v3"
         type: choice
         options:
-        - 32bit
-        - 64bit
         - 64bit-v3
-        - aarch64
-        - all-64bit
-        - all
-      lgpl:
-        description: "Also build lgpl libmpv"
-        required: false
-        default: false
-        type: boolean
       compiler:
         required: false
         default: "clang"
@@ -81,33 +71,15 @@ jobs:
             let matrix = {};
             let build_target = "${{ inputs.build_target }}"
             switch ( build_target ) {
-              case "32bit":
-                matrix.bit = ["32"];
-                break;
-              case "64bit":
-                matrix.bit = ["64"];
-                break;
               case "64bit-v3":
                 matrix.bit = ["64-v3"];
                 break;
-              case "aarch64":
-                matrix.bit = ["aarch64"];
-                break;
-              case "all-64bit":
-                matrix.bit = ["64","64-v3","aarch64"];
-                break;
-              case "all":
-                matrix.bit = ["32","64","64-v3","aarch64"];
-                break;
               default:
-                matrix.bit = ["64","64-v3","aarch64"];
+                matrix.bit = ["64-v3"];
                 break;
             }
             core.setOutput("matrix_bit",JSON.stringify(matrix));
-            matrix.lgpl=[false];
-            if ("${{ inputs.lgpl}}" == "true") {
-              matrix.lgpl.push(true)
-            }
+            matrix.lgpl=[false,true];
             core.setOutput("matrix",JSON.stringify(matrix));
 
             const fs = require('fs/promises');
