@@ -75,6 +75,47 @@ build() {
         ninja -C $buildroot/build$bit rustup
     fi
     ninja -C $buildroot/build$bit update
+
+    # ================= B站客户端极致瘦身定制 =================
+    # 1. 移除不需要的重量级依赖（光盘库、脚本引擎、离线着色器编译器、冗余编码器）
+    # 注意：保留了 dav1d、libplacebo、lcms2、libass、curl、vulkan 及三大硬解头文件
+    sed -i -E 's/\b(shaderc|spirv-cross|luajit|mujs|svtav1|aom|libbluray|libdvdnav|libdvdread|libdvdcss|libudfread|vapoursynth|libarchive|libopenmpt|libmodplug|libzvbi|rubberband|uchardet|libsdl2|openal-soft)\b//g' packages/mpv.cmake packages/ffmpeg.cmake
+
+    # 2. 强制关闭 mpv 自身的 Lua、JS、Sixel、SDL2 等无用特性
+    # 注意：第一步只删了 DEPENDS 里的包名，meson 的 -Dxxx=enabled 开关必须一并改成 disabled，
+    #       否则 ninja 会因为没有对应依赖而配置失败。
+    sed -i 's/-Dlua=enabled/-Dlua=disabled/g' packages/mpv.cmake
+    sed -i 's/-Djavascript=enabled/-Djavascript=disabled/g' packages/mpv.cmake
+    sed -i 's/-Dsdl2=enabled/-Dsdl2=disabled/g' packages/mpv.cmake
+    sed -i 's/-Dsixel=enabled/-Dsixel=disabled/g' packages/mpv.cmake
+    sed -i 's/-Duchardet=enabled/-Duchardet=disabled/g' packages/mpv.cmake
+    sed -i 's/-Dspirv-cross=enabled/-Dspirv-cross=disabled/g' packages/mpv.cmake
+    sed -i 's/-Dvapoursynth=enabled/-Dvapoursynth=disabled/g' packages/mpv.cmake
+    sed -i 's/-Dlibarchive=enabled/-Dlibarchive=disabled/g' packages/mpv.cmake
+    sed -i 's/-Ddvdnav=enabled/-Ddvdnav=disabled/g' packages/mpv.cmake
+    sed -i 's/-Drubberband=enabled/-Drubberband=disabled/g' packages/mpv.cmake
+    sed -i 's/-Dopenal=enabled/-Dopenal=disabled/g' packages/mpv.cmake
+
+    # 3. 精简 FFmpeg：关闭所有编码器/复用器/设备，仅保留 B 站 DASH/FLV/HLS 常用解码与解复用
+    # 锚点同时兼容 GPL(--enable-gpl) 与 LGPL patch(--enable-version3) 两种变体
+    sed -i '/--enable-version3/a \
+        --disable-encoders \
+        --disable-muxers \
+        --disable-devices \
+        --disable-filters \
+        --enable-filter=scale,format,aresample,anull,null \
+        --enable-decoder=h264,hevc,av1,vp9,aac,mp3,flac,opus,vorbis,pcm_s16le,pcm_f32le,png,mjpeg,webp \
+        --enable-demuxer=mov,matroska,flv,mpegts,hls,mp3,aac,flac,ogg,wav,image2 \' packages/ffmpeg.cmake
+
+    # 4. 关闭 FFmpeg 中对已移除外部库的引用（防止找不到头文件报错）
+    sed -i -E 's/--enable-(libsvtav1|libaom|libbluray|libdvdnav|libdvdread|libmodplug|libopenmpt|libzvbi|librubberband|avisynth|vapoursynth|libssh|libsrt|libx264|libx265)//g' packages/ffmpeg.cmake
+    # 清理上面按单词替换后残留的悬空空开关（如 "--enable-"），避免 FFmpeg configure 报未知选项
+    sed -i -E '/^[[:space:]]*--(enable|disable)-[[:space:]]*$/d' packages/ffmpeg.cmake
+    # ========================================================
+
+    # CMake 规则已被 sed 改动，强制重新 configure，否则 ninja 不会感知修改
+    ninja -C $buildroot/build$bit rebuild_cache || true
+
     ninja -C $buildroot/build$bit mpv-fullclean
     
     ninja -C $buildroot/build$bit mpv
