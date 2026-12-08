@@ -76,45 +76,83 @@ build() {
     fi
     ninja -C $buildroot/build$bit update
 
-    # ================= B站客户端极致瘦身定制 =================
-    # 1. 移除不需要的重量级依赖（光盘库、脚本引擎、离线着色器编译器、冗余编码器）
-    # 注意：保留了 dav1d、libplacebo、lcms2、libass、curl、vulkan 及三大硬解头文件
-    sed -i -E 's/\b(shaderc|spirv-cross|luajit|mujs|svtav1|aom|libbluray|libdvdnav|libdvdread|libdvdcss|libudfread|vapoursynth|libarchive|libopenmpt|libmodplug|libzvbi|rubberband|uchardet|libsdl2|openal-soft)\b//g' packages/mpv.cmake packages/ffmpeg.cmake
+    # ================= B站客户端瘦身定制 =================
+    # 裁剪原则：只删"播放路径之外"的外部依赖；解码器 / 解复用器 / filter / 封装器一律全保留。
+    # 每条裁剪必须成对完成，否则 CMake 或 meson 在配置阶段就直接失败：
+    #   1) DEPENDS 里删掉包名  2) ffmpeg configure 里删掉 --enable-xxx  3) meson 开关改 disabled
+    #
+    # 历史教训（前两次 CI 都失败在这里，务必不要再走回头路）：
+    #   a) 用 sed 的多行追加（a\）插入文本时，若最后一行以反斜杠结尾，GNU sed 会把它当续行符
+    #      吞掉换行，CMake 读到裸 "\" → "Parse error. Function missing ending ')'"。
+    #      所以这里绝不往 cmake 里插入任何文本，只做"整行匹配删除"。
+    #   b) 用 \b 按单词替换会把 --enable-libsvtav1 削成非法的 --enable-lib，
+    #      所以全部用 ^[[:space:]]*...[[:space:]]*$ 整行锚定删除。
+    #   c) 不要动 --disable-encoders / --enable-encoder=... 这类编解码器开关：
+    #      FFmpeg configure 不校验这些名字，砍错了不会立刻报错，只会在某个功能上
+    #      静默失效（如 avif/webp 导出、字幕烧录），排查成本远高于省下的编译时间。
 
-    # 2. 强制关闭 mpv 自身的 Lua、JS、Sixel、SDL2 等无用特性
-    # 注意：第一步只删了 DEPENDS 里的包名，meson 的 -Dxxx=enabled 开关必须一并改成 disabled，
-    #       否则 ninja 会因为没有对应依赖而配置失败。
-    sed -i 's/-Dlua=enabled/-Dlua=disabled/g' packages/mpv.cmake
-    sed -i 's/-Djavascript=enabled/-Djavascript=disabled/g' packages/mpv.cmake
-    sed -i 's/-Dsdl2=enabled/-Dsdl2=disabled/g' packages/mpv.cmake
-    sed -i 's/-Dsixel=enabled/-Dsixel=disabled/g' packages/mpv.cmake
-    sed -i 's/-Duchardet=enabled/-Duchardet=disabled/g' packages/mpv.cmake
-    sed -i 's/-Dspirv-cross=enabled/-Dspirv-cross=disabled/g' packages/mpv.cmake
-    sed -i 's/-Dvapoursynth=enabled/-Dvapoursynth=disabled/g' packages/mpv.cmake
-    sed -i 's/-Dlibarchive=enabled/-Dlibarchive=disabled/g' packages/mpv.cmake
-    sed -i 's/-Ddvdnav=enabled/-Ddvdnav=disabled/g' packages/mpv.cmake
-    sed -i 's/-Drubberband=enabled/-Drubberband=disabled/g' packages/mpv.cmake
-    sed -i 's/-Dopenal=enabled/-Dopenal=disabled/g' packages/mpv.cmake
+    # 1. mpv 侧：去掉不参与播放的可选依赖
+    #    luajit / mujs            -> 不跑内嵌脚本（B站客户端走 IPC 与 libmpv API）
+    #    libarchive               -> 不读压缩包
+    #    libbluray/dvdnav/dvdread -> 不读光盘
+    #    libsixel                 -> 不输出终端图像
+    #    openal-soft/rubberband/vapoursynth -> 音频后端与滤镜冗余
+    #    libsdl2                  -> 不提供 SDL 视频输出
+    sed -i -E '/^[[:space:]]*(luajit|mujs|libarchive|libbluray|libdvdnav|libdvdread|libsixel|openal-soft|rubberband|vapoursynth|libsdl2)[[:space:]]*$/d' packages/mpv.cmake
 
-    # 3. 精简 FFmpeg：关闭所有编码器/复用器/设备，仅保留 B 站 DASH/FLV/HLS 常用解码与解复用
-    # 锚点同时兼容 GPL(--enable-gpl) 与 LGPL patch(--enable-version3) 两种变体
-    sed -i '/--enable-version3/a \
-        --disable-encoders \
-        --disable-muxers \
-        --disable-devices \
-        --disable-filters \
-        --enable-filter=scale,format,aresample,anull,null \
-        --enable-decoder=h264,hevc,av1,vp9,aac,mp3,flac,opus,vorbis,pcm_s16le,pcm_f32le,png,mjpeg,webp \
-        --enable-demuxer=mov,matroska,flv,mpegts,hls,mp3,aac,flac,ogg,wav,image2 \' packages/ffmpeg.cmake
+    # 2. FFmpeg 侧：去掉只有"编码 / 特殊输入"才用得到的外部库
+    #    x264/x265/aom/svtav1     -> 只用于编码，解码走 dav1d / 内置解码器
+    #    modplug/openmpt          -> 模块音乐
+    #    libssh/libsrt            -> 网络协议，B站播放不走这些
+    #    zvbi/aribcaption         -> 日本广播字幕
+    #    avisynth/vapoursynth     -> 脚本式输入滤镜
+    sed -i -E '/^[[:space:]]*(avisynth-headers|libssh|libsrt|libbluray|libdvdnav|libdvdread|libmodplug|libopenmpt|libzvbi|libaribcaption|aom|svtav1|rubberband|openal-soft|vapoursynth|x264|x265)[[:space:]]*$/d' packages/ffmpeg.cmake
+    # x265 在 DEPENDS 里是以变量形式引用的
+    sed -i -E '/^[[:space:]]*\$\{ffmpeg_x265\}[[:space:]]*$/d' packages/ffmpeg.cmake
 
-    # 4. 关闭 FFmpeg 中对已移除外部库的引用（防止找不到头文件报错）
-    sed -i -E 's/--enable-(libsvtav1|libaom|libbluray|libdvdnav|libdvdread|libmodplug|libopenmpt|libzvbi|librubberband|avisynth|vapoursynth|libssh|libsrt|libx264|libx265)//g' packages/ffmpeg.cmake
-    # 清理上面按单词替换后残留的悬空空开关（如 "--enable-"），避免 FFmpeg configure 报未知选项
-    sed -i -E '/^[[:space:]]*--(enable|disable)-[[:space:]]*$/d' packages/ffmpeg.cmake
-    # ========================================================
+    # 3. 同步删掉 ffmpeg configure 里对应的开关（整行锚定，避免误伤 --enable-libass 之类）
+    sed -i -E '/^[[:space:]]*--enable-(avisynth|vapoursynth|libbluray|libdvdnav|libdvdread|libmodplug|libopenmpt|librubberband|libaom|libsvtav1|libssh|libsrt|libzvbi|libaribcaption|openal|libx264|libx265)[[:space:]]*$/d' packages/ffmpeg.cmake
+    # 引用已删库的 decoder 名会让 configure 报未知 decoder
+    sed -i -E '/^[[:space:]]*--disable-decoder=libaom_av1[[:space:]]*$/d' packages/ffmpeg.cmake
 
-    # CMake 规则已被 sed 改动，强制重新 configure，否则 ninja 不会感知修改
-    ninja -C $buildroot/build$bit rebuild_cache || true
+    # 4. mpv 的 meson 开关必须跟着改 disabled，否则 meson 找不到依赖直接失败
+    #    注意 mpv.cmake 里写的是 -Dsdl2-gamepad=enabled（不是 -Dsdl2=enabled）
+    #    LGPL 补丁已改过的几项（dvdnav/rubberband/openal）重复设置无害
+    for feat in lua javascript sdl2-gamepad libarchive libbluray dvdnav vapoursynth openal rubberband sixel; do
+        sed -i "s/-D${feat}=enabled/-D${feat}=disabled/g" packages/mpv.cmake
+    done
+
+    # 5. 配置前置自检：宁可在这里 1 秒失败，也别让 CI 白跑两小时
+    if grep -nE '^[[:space:]]*--(enable|disable)-[[:space:]]*$' packages/ffmpeg.cmake; then
+        echo "ERROR: 裁剪后残留悬空参数（形如 --enable-），会令 configure 失败，已中止" >&2
+        exit 1
+    fi
+    if ! grep -q -- '--enable-libdav1d' packages/ffmpeg.cmake || ! grep -q -- '--enable-libplacebo' packages/ffmpeg.cmake; then
+        echo "ERROR: 关键开关（libdav1d / libplacebo）被误删，已中止" >&2
+        exit 1
+    fi
+    # 单独一行的裸反斜杠 = 上一行后续行被吞，CMake 必然报 Function missing ending ")"
+    if grep -nE '^[[:space:]]*\\[[:space:]]*$' packages/ffmpeg.cmake packages/mpv.cmake; then
+        echo "ERROR: 检测到孤立反斜杠行，cmake 会解析失败，已中止" >&2
+        exit 1
+    fi
+    # 括号平衡检查：CONFIGURE_COMMAND 的 ( 与 ) 数量必须相等
+    for f in packages/ffmpeg.cmake packages/mpv.cmake; do
+        o=$(tr -cd '(' < "$f" | wc -c); c=$(tr -cd ')' < "$f" | wc -c)
+        if [ "$o" != "$c" ]; then
+            echo "ERROR: $f 括号不平衡（$o vs $c），已中止" >&2
+            exit 1
+        fi
+    done
+    echo "----- 裁剪后的 ffmpeg 依赖与 configure 参数 -----"
+    sed -n '/^ExternalProject_Add(ffmpeg/,/^)/p' packages/ffmpeg.cmake
+    echo "----- 裁剪后的 mpv meson 开关 -----"
+    grep -n -- '-D[a-z0-9-]*=\(enabled\|disabled\)' packages/mpv.cmake
+    echo "------------------------------------------------"
+
+    # CMake 规则已被 sed 改动，强制重新 configure，否则 ninja 不会感知修改。
+    # 这里不加 || true：配置一旦失败就要立刻停下，别让后面的 mpv-fullclean 白跑。
+    ninja -C $buildroot/build$bit rebuild_cache
 
     ninja -C $buildroot/build$bit mpv-fullclean
     
