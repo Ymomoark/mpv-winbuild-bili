@@ -266,7 +266,7 @@ strip_package_dlls() {
 }
 
 zip() (
-    local bit=$1 arch=$2 x86_64_level=${3:-} dir
+    local bit=$1 arch=$2 x86_64_level=${3:-} dir base matched
     local -a outputs=()
     shopt -s nullglob
     outputs=("$buildroot/build$bit"/mpv-*)
@@ -285,6 +285,22 @@ zip() (
     cd "$gitdir/release"
     for dir in ./mpv*"$arch$x86_64_level"*; do
         [[ -d "$dir" ]] || continue
+        base=${dir#./}
+        # PACKAGE_ONLY 为空格分隔的名字白名单；未设置时保持原有全部打包行为。
+        # 按 "<name>-" 前缀匹配：直接用 "<name>"* 会让 mpv-dev 误匹配 mpv-debug。
+        if [[ -n "${PACKAGE_ONLY:-}" ]]; then
+            matched=''
+            for name in $PACKAGE_ONLY; do
+                if [[ "$base" == "$name"-* ]]; then
+                    matched=$name
+                    break
+                fi
+            done
+            if [[ -z "$matched" ]]; then
+                printf 'Skip archiving %s (PACKAGE_ONLY=%s)\n' "$base" "$PACKAGE_ONLY"
+                continue
+            fi
+        fi
         strip_package_dlls "$dir" "$bit" "$arch"
         # 使用新归档，避免旧 .7z 中残留已移除的文件。压缩成功后才清理产品目录。
         rm -f -- "$dir.tmp.7z"
