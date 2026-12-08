@@ -85,7 +85,24 @@ apply_slim_profile() {
     sed -i -E "/^[[:space:]]*--enable-(${removed_switches})[[:space:]]*$/d" "$ffmpeg"
     sed -i -E '/^[[:space:]]*--disable-decoder=libaom_av1[[:space:]]*$/d' "$ffmpeg"
 
-    # 3. 先关闭整类组件，再开启白名单。单独 --enable-decoder 并不能裁掉其他解码器。
+    # 3. curl 关闭 libssh，并删掉只为它服务的补丁。
+    # 该补丁只在 libssh/scp.h 中加一行 include；curl.cmake 没有 GIT_TAG，
+    # 每次都是上游最新 master，而补丁里的 index 行绑定旧 blob，上游一动
+    # 就退化成 "sha1 information is lacking" + "could not build fake ancestor"。
+    # 客户端只用 HTTP(S)/DASH，不需要 SSH/SCP/SFTP，去掉 libssh 后补丁也就没用了。
+    # 与上游一致：ffmpeg.cmake 等包同样是无 PATCH_COMMAND、无 patch 文件的形态。
+    local curl_cmake=packages/curl.cmake
+    local pkg_list=packages/CMakeLists.txt
+    [[ -f "$curl_cmake" ]] || fail "找不到 $curl_cmake"
+    [[ -f "$pkg_list" ]] || fail "找不到 $pkg_list"
+    sed -i -E '/^[[:space:]]*libssh[[:space:]]*$/d' "$curl_cmake"
+    sed -i -E 's/-DCURL_USE_LIBSSH=ON/-DCURL_USE_LIBSSH=OFF/' "$curl_cmake"
+    sed -i -E '/^[[:space:]]*PATCH_COMMAND .*curl-\*\.patch[[:space:]]*$/d' "$curl_cmake"
+    # libssh 自此没有任何依赖者，从包列表移除，连下载和编译都省掉。
+    sed -i -E '/^[[:space:]]*libssh[[:space:]]*$/d' "$pkg_list"
+    rm -f -- packages/curl-*.patch
+
+    # 4. 先关闭整类组件，再开启白名单。单独 --enable-decoder 并不能裁掉其他解码器。
     # AV1 原生 decoder 给硬解使用，libdav1d decoder 给软件回退使用，二者分别保留。
     # E-AC-3 用于杜比音频；额外保留常见音频、外挂字幕、封面和截图功能。
     # 不关闭 hwaccels / protocols / parsers / bitstream filters，保留硬解和网络依赖选择。
@@ -107,14 +124,14 @@ apply_slim_profile() {
     )
     insert_profile_block "$ffmpeg" BILI_FFMPEG_SLIM "${ffmpeg_flags[@]}"
 
-    # 4. 禁止自动捡回上次构建已安装的可选库。
+    # 5. 禁止自动捡回上次构建已安装的可选库。
     for feat in lua javascript sdl2-gamepad libarchive libbluray dvdnav vapoursynth openal rubberband sixel; do
         sed -i "s/-D${feat}=enabled/-D${feat}=disabled/g" "$mpv"
     done
     insert_profile_block "$mpv" BILI_MPV_SLIM \
         -Ddvda=disabled -Dsdl2-audio=disabled -Dsdl2-video=disabled -Dlibavdevice=disabled -Dzimg=disabled
 
-    # 5. 自检。当前 mpv 的 libplacebo 是必需依赖，并没有通用的 -Dlibplacebo=enabled 开关。
+    # 6. 自检。当前 mpv 的 libplacebo 是必需依赖，并没有通用的 -Dlibplacebo=enabled 开关。
     for feat in libdav1d libwebp; do
         grep -qE "^[[:space:]]*--enable-${feat}[[:space:]]*$" "$ffmpeg" ||
             fail "FFmpeg 的 --enable-$feat 被误删"
@@ -130,6 +147,13 @@ apply_slim_profile() {
     grep -q -- '-Dvulkan=enabled' "$mpv" || fail 'mpv Vulkan 未启用'
     grep -q -- '-Dlibcurl=enabled' "$mpv" || fail 'mpv curl 未启用'
     grep -q -- '-Dd3d11=enabled' packages/libplacebo.cmake || fail 'libplacebo D3D11 未启用'
+    # curl 侧：libssh 依赖与补丁都必须消失，否则又会撞上 sha1/fake ancestor。
+    grep -qE "^[[:space:]]*libssh[[:space:]]*$" "$curl_cmake" && fail 'curl 的 libssh 依赖未移除'
+    grep -qE "^[[:space:]]*libssh[[:space:]]*$" "$pkg_list" && fail '包列表里仍有 libssh'
+    grep -q -- 'CURL_USE_LIBSSH=OFF' "$curl_cmake" || fail 'curl 未关闭 libssh'
+    grep -qE 'PATCH_COMMAND .*curl-\*\.patch' "$curl_cmake" && fail 'curl 的 PATCH_COMMAND 未移除'
+    [[ -z $(find packages -maxdepth 1 -name 'curl-*.patch' -print -quit) ]] ||
+        fail 'curl 补丁文件仍然存在'
     if grep -nE '^[[:space:]]*--(enable|disable)-[[:space:]]*$' "$ffmpeg"; then
         fail '裁剪后残留悬空的 FFmpeg 参数'
     fi
