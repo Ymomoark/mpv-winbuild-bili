@@ -78,18 +78,6 @@ build() {
 
     # ================= B站客户端瘦身定制 =================
     # 裁剪原则：只删"播放路径之外"的外部依赖；解码器 / 解复用器 / filter / 封装器一律全保留。
-    # 每条裁剪必须成对完成，否则 CMake 或 meson 在配置阶段就直接失败：
-    #   1) DEPENDS 里删掉包名  2) ffmpeg configure 里删掉 --enable-xxx  3) meson 开关改 disabled
-    #
-    # 历史教训（前两次 CI 都失败在这里，务必不要再走回头路）：
-    #   a) 用 sed 的多行追加（a\）插入文本时，若最后一行以反斜杠结尾，GNU sed 会把它当续行符
-    #      吞掉换行，CMake 读到裸 "\" → "Parse error. Function missing ending ')'"。
-    #      所以这里绝不往 cmake 里插入任何文本，只做"整行匹配删除"。
-    #   b) 用 \b 按单词替换会把 --enable-libsvtav1 削成非法的 --enable-lib，
-    #      所以全部用 ^[[:space:]]*...[[:space:]]*$ 整行锚定删除。
-    #   c) 不要动 --disable-encoders / --enable-encoder=... 这类编解码器开关：
-    #      FFmpeg configure 不校验这些名字，砍错了不会立刻报错，只会在某个功能上
-    #      静默失效（如 avif/webp 导出、字幕烧录），排查成本远高于省下的编译时间。
 
     # 1. mpv 侧：去掉不参与播放的可选依赖
     #    luajit / mujs            -> 不跑内嵌脚本（B站客户端走 IPC 与 libmpv API）
